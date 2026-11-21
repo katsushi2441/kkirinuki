@@ -11,7 +11,7 @@ $TITLE = '切り抜き動画をAIで自動作成｜テロップ付きのダイ�
 $DESC = '動画から面白い部分をAIが選び、テロップ付きのダイジェスト（横）とショート動画（縦）を自動で作ります。文字起こし、切り抜く場所選び、見出し、強調する言葉の色、顔に合わせた縦の切り取りまで。選んだ場所とテロップは画面で直して作り直せます。社内のサーバーに置けるオンプレミス版もあります。';
 $OG = 'https://proto.exbridge.jp/kkirinuki/kkirinuki-ogp.png';
 $SHARE = '【Kurage 切り抜き】動画から面白い部分をAIが選んで、テロップ付きのダイジェストとショート動画を自動で作るシステムのデモです。';
-$KAPP = 'https://kappstore.exbridge.jp/app.php?id=__KAPP_ID__#ref=kkirinuki';
+$KAPP = 'https://kappstore.exbridge.jp/app.php?id=9d437d749cb493a9#ref=kkirinuki';
 $BLOG = 'https://exbridge.jp/vibeblog/2026-11-21-kirinuki-douga-tsukurikata-ai-unichemy.html#ref=kkirinuki';
 $faq = [
     ['どんな動画に向いていますか？', '人が話している動画です。社員インタビュー・採用動画・セミナーや説明会の録画・社長のメッセージ・商品の説明など。文字起こしをもとに選ぶので、話している内容から「面白い・役に立つ」部分を見つけます。音楽だけの動画や、話の無い映像には向きません。'],
