@@ -7,6 +7,7 @@
 作業フォルダ（job）に src.mp4 と options.json を置いて順に呼ぶ。出力は digest.mp4 / short.mp4。
 テロップは Pillow で透明な PNG にして overlay で時間指定で重ねる（libass の無い ffmpeg でも動くように）。
 """
+import difflib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ def log(job: Path, msg: str):
 
 
 # ---------- 1) 文字起こし ----------
+HALLUCINATION = re.compile(r"(ご視聴ありがとうございました|ご清聴ありがとうございました|チャンネル登録(よろしくお願いします|お願いします)?|最後までご視聴いただきありがとうございました|おやすみなさい)+")
 def transcribe(job: Path):
     from faster_whisper import WhisperModel
     wav = job / "audio.wav"
@@ -50,6 +52,12 @@ def transcribe(job: Path):
         segs = list(segs)
         dev = "CPU"
     out = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segs if s.text.strip()]
+    # Whisper は無音や終わりで、話していない決まり文句を作る（「ご視聴ありがとうございました」等・実測）。その行だけなら捨てる
+    for x in out:   # 日本語の中の英字の略語は大文字に（mcp→MCP・ai→AI・3 d→3D）
+        x["text"] = re.sub(r"(\d) ([a-zA-Z])(?![a-zA-Z])", r"\1\2", x["text"])
+        x["text"] = re.sub(r"(?<![A-Za-z])[a-z0-9]{0,2}[a-z]{1,3}(?![A-Za-z])", lambda m: m.group(0).upper() if len(m.group(0)) <= 4 and m.group(0).isascii() else m.group(0), x["text"])
+        x["text"] = re.sub(r"(\d)D\b", r"\1D", x["text"])
+    out = [x for x in out if not HALLUCINATION.fullmatch(re.sub(r"[\s。、！!．.]", "", x["text"]))]
     (job / "transcript.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     wav.unlink(missing_ok=True)
     return {"lines": len(out), "duration": round(info.duration), "device": dev}
@@ -130,9 +138,15 @@ def fit(c, t, lo, hi):
     return {**c, "from": a, "to": e}
 
 
-def pick(job: Path):
+def _pick_once(job: Path):
     t = json.loads((job / "transcript.json").read_text(encoding="utf-8"))
     o = opts(job)
+    # 短い動画では、ダイジェストが元とほぼ同じ長さにならないよう、元の長さの半分ほどに縮める
+    total = t[-1]["end"] if t else 0
+    if total and total < o["digest_max"] * 2:
+        o["digest_max"] = max(30, int(total * 0.5))
+        o["digest_min"] = max(24, min(o["digest_min"], int(total * 0.35)))
+        o["short_max"] = min(o["short_max"], max(30, int(total * 0.35)))
     r, err = None, ""
     for attempt in range(3):   # 崩れた JSON を返す AI がある（gemma4 で実測）。読めなければ聞き直す
         txt = ask(prompt(t, o), o, job)
@@ -167,13 +181,37 @@ def pick(job: Path):
             fx[str(min(range(n), key=lambda i: abs(t[i]["start"] - sec)))] = v
         r["fix"] = fx
     r["digest"] = sorted([x for x in (fit(c, t, 8, 22) for c in r.get("digest", [])) if x], key=lambda c: c["from"])
+    # 重なる場所は同じ部分が2回流れるので、後ろのほうを捨てる（gemma4 で実測）
+    keep = []
+    for c in r["digest"]:
+        if not keep or c["from"] > keep[-1]["to"]:
+            keep.append(c)
+    r["digest"] = keep
     sh = r.get("short") or {}
     sh["clips"] = [x for x in (fit(c, t, 8, 20) for c in sh.get("clips", [])) if x]
     r["short"] = sh
     r["fix"] = {str(k): (v if isinstance(v, dict) else {"text": v, "em": []}) for k, v in (r.get("fix") or {}).items()}
+    # 行番号を取り違えて、別の行の文を書いてくる AI がある（gemma4 で実測）。元の行と似ていない直しは使わない
+    def similar(a, b):
+        a, b = re.sub(r"\s", "", a), re.sub(r"\s", "", b)
+        return bool(a and b) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.35
+    r["fix"] = {k: v for k, v in r["fix"].items() if k.isdigit() and int(k) < n and similar(str(v.get("text", "")), t[int(k)]["text"])}
     r["engine"] = o.get("engine")
-    (job / "pick.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
     return r
+
+
+def pick(job: Path):
+    """AI に選ばせる。ダイジェストが3か所未満のとき（gemma4 で1か所だけの答えを実測）は聞き直し、多いほうを使う。"""
+    best = None
+    for attempt in range(3):
+        r = _pick_once(job)
+        if best is None or len(r["digest"]) > len(best["digest"]):
+            best = r
+        if len(best["digest"]) >= 3 or not opts(job).get("digest"):
+            break
+        log(job, f"ダイジェストの場所が{len(r['digest'])}か所だけだったので、AI に聞き直します")
+    (job / "pick.json").write_text(json.dumps(best, ensure_ascii=False, indent=1), encoding="utf-8")
+    return best
 
 
 # ---------- 3) 切ってテロップを重ねる ----------
@@ -273,7 +311,30 @@ def cut_join(job, segs, name, vf_for=None):
     return joined
 
 
-def events(segs, t, fix, labels=True):
+def chunks(text, limit):
+    """長い1行を、画面で2行に収まる長さ（limit 文字）ごとに分ける。句読点・空白・助詞のあとで切る。"""
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return [text]
+    pieces = [x for x in re.split(r"(?<=[。、！？!?・])|(?<=[^\x00-\x7f] )(?=[^\x00-\x7f])", text) if x.strip()]
+    out, cur = [], ""
+    for pc in pieces:
+        while len(pc) > limit:   # 1つの塊が長すぎるときは、limit に近い助詞のあとで切る
+            target = len(pc) / -(-len(pc) // limit)   # 均等に割ったときの長さに近い助詞のあとで切る
+            cands = [k + 1 for k in range(3, limit) if pc[k] in "はがをにでともへやの"]
+            cut = min(cands, key=lambda c: abs(c - target)) if cands else limit
+            if cur:
+                out.append(cur.strip()); cur = ""
+            out.append(pc[:cut].strip()); pc = pc[cut:]
+        if len(cur) + len(pc) > limit and cur:
+            out.append(cur.strip()); cur = ""
+        cur += pc
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def events(segs, t, fix, labels=True, limit=46):
     ev, off = [], 0.0
     for (a, b, ttl) in segs:
         if labels and ttl:
@@ -285,7 +346,11 @@ def events(segs, t, fix, labels=True):
             txt = (fx.get("text") or s["text"]).replace("\n", " ")
             st = max(s["start"], a) - a + off; en = min(s["end"], b) - a + off
             if en - st >= 0.3:
-                ev.append(("Cap", st, en, txt, fx.get("em") or []))
+                parts = chunks(txt, limit)
+                total = sum(len(x) for x in parts) or 1; cur = st
+                for k, x in enumerate(parts):   # 時間は文字数で割り振る
+                    nx = en if k == len(parts) - 1 else cur + (en - st) * len(x) / total
+                    ev.append(("Cap", cur, nx, x, fx.get("em") or [])); cur = nx
         off += b - a
     return ev, off
 
@@ -323,7 +388,7 @@ def render(job: Path):
     if o.get("short") and sh.get("clips"):
         segs = [(max(0, t[c["from"]]["start"] - pad), t[c["to"]]["end"] + pad, "") for c in sh["clips"]]
         joined = cut_join(job, segs, "short", lambda a, b: "crop={1}:{2}:{0}:0,scale=1080:1920,setsar=1".format(*face_x(job, a, b, o.get("face", "auto"))))
-        ev, total = events(segs, t, fix, labels=False)
+        ev, total = events(segs, t, fix, labels=False, limit=26)
         ev.append(("Top", 0.0, total, (sh.get("title") or "").replace("\\n", "\n"), []))
         if o.get("credit"):
             ev.append(("Credit", 0.0, total, o["credit"], []))

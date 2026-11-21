@@ -24,7 +24,7 @@
       </div>
       <details class="kk-more"><summary>くわしい設定（固有名詞・主役・出典）</summary>
         <label class="kk-l">動画の題名（AI が内容をつかむため）<input id="kk-title" maxlength="200"></label>
-        <label class="kk-l">固有名詞・言い間違えやすい言葉（例：社名は「ユニケミー」）<textarea id="kk-gloss" maxlength="600" rows="2"></textarea></label>
+        <label class="kk-l">固有名詞・言い間違えやすい言葉（例：社名は「エクスブリッジ」）<textarea id="kk-gloss" maxlength="600" rows="2"></textarea></label>
         <label class="kk-l">ショートで大きく映す人<select id="kk-face"><option value="auto">自動（いちばん大きい顔）</option><option value="right">右側の人</option><option value="left">左側の人</option></select></label>
         <label class="kk-l">ショートの下に出す出典（例：元の動画：○○チャンネル）<input id="kk-credit" maxlength="80"></label>
       </details>

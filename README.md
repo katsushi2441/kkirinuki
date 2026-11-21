@@ -4,7 +4,6 @@
 社内のサーバーで動くので、動画を社外に出さずに使えます。
 
 - デモ: https://proto.exbridge.jp/kkirinuki/
-- 作った例（名古屋・ユニケミーさんの採用動画）: https://exbridge.jp/vibeblog/2026-11-21-kirinuki-douga-tsukurikata-ai-unichemy.html
 
 ## できること
 

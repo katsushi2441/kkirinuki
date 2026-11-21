@@ -12,10 +12,9 @@ $DESC = '動画から面白い部分をAIが選び、テロップ付きのダイ
 $OG = 'https://proto.exbridge.jp/kkirinuki/kkirinuki-ogp.png';
 $SHARE = '【Kurage 切り抜き】動画から面白い部分をAIが選んで、テロップ付きのダイジェストとショート動画を自動で作るシステムのデモです。';
 $KAPP = 'https://kappstore.exbridge.jp/app.php?id=9d437d749cb493a9#ref=kkirinuki';
-$BLOG = 'https://exbridge.jp/vibeblog/2026-11-21-kirinuki-douga-tsukurikata-ai-unichemy.html#ref=kkirinuki';
 $faq = [
     ['どんな動画に向いていますか？', '人が話している動画です。社員インタビュー・採用動画・セミナーや説明会の録画・社長のメッセージ・商品の説明など。文字起こしをもとに選ぶので、話している内容から「面白い・役に立つ」部分を見つけます。音楽だけの動画や、話の無い映像には向きません。'],
-    ['他の人の動画を切り抜いてもよいですか？', 'このシステムは、自社の動画、または権利を持つ人の許可を得た動画に使ってください。公開デモでは、許可をいただいた見本の動画と、お持ちの動画ファイルだけを使えます。'],
+    ['他の人の動画を切り抜いてもよいですか？', 'このシステムは、自社の動画、または権利を持つ人の許可を得た動画に使ってください。公開デモでは、当社の見本の動画と、お持ちの動画ファイルだけを使えます。'],
     ['AI が選んだ場所やテロップは直せますか？', '直せます。できあがりの下で、使う場所（どこからどこまで）・見出し・ショートのタイトル・テロップの文・黄色にする言葉を直して「作り直す」を押すと、文字起こしと AI の選び直しはせずに、動画だけを作り直します。'],
     ['社内のサーバーで動かせますか？', '動かせます。オンプレミス版（税別100,000円・買い切り）を Kurage App Store で販売しています。文字起こしと AI（gemma4 などのローカル LLM）は社内のサーバーで動くので、動画を社外に出さずに使えます。GPU があれば速く、無くても CPU で動きます。PHP のレンタルサーバーでは動きません（Python が動くサーバーが必要です）。'],
     ['作る作業ごと頼めますか？', '頼めます。動画をお預かりして、当社が切り抜き動画を作って納めます（AI-IT 顧問の仕事としてお受けしています）。YouTube ショート・Instagram リール・TikTok 向けの縦の動画にもします。'],
@@ -103,7 +102,7 @@ footer{margin-top:28px;background:#12202f;color:#c9d6e2;font-size:13px}footer .w
     <a target="_blank" rel="noopener" href="https://twitter.com/intent/tweet?text=<?= rawurlencode($SHARE) ?>&url=<?= rawurlencode($SELF) ?>">Xで共有</a>
   </div>
   <div id="kk"></div>
-  <p class="kk-note">見本の動画は、名古屋の株式会社ユニケミーさんの採用動画です（掲載の許可をいただいています）。作り方と、できあがった動画は<a href="<?= e($BLOG) ?>">ブログの記事</a>でも紹介しています。お持ちの動画を使うときは、自社の動画か、許可を得た動画にしてください。AI は当社のサーバーで動く gemma4 と、合言葉が必要な Codex から選べます。</p>
+  <p class="kk-note">見本の動画は、当社の「Kurage 防災AIチャット」の実演を録った動画（1分49秒・ナレーションつき）です。お持ちの動画を使うときは、自社の動画か、許可を得た動画にしてください。AI は当社のサーバーで動く gemma4 と、合言葉が必要な Codex から選べます。</p>
 </div>
 <section class="s wrap">
   <h2>何をしているか</h2>
@@ -123,7 +122,7 @@ footer{margin-top:28px;background:#12202f;color:#c9d6e2;font-size:13px}footer .w
     <div class="card"><h3>切り抜き動画づくりを頼む</h3>
       <p>動画をお預かりして、当社が切り抜き動画を作って納めます。採用動画・社員インタビュー・セミナーの録画・社長のメッセージなど、撮ったまま1本で置いてある動画を、何本もの短い動画にして使い回せるようにします。</p>
       <ul><li>横のダイジェストと、YouTube ショート・リール・TikTok 向けの縦の動画</li><li>見出し・テロップ・強調する言葉の色の手直しまで</li><li>AI-IT 顧問の仕事としてお受けしています</li></ul>
-      <a class="b" href="https://exbridge.jp/contact.php#ref=kkirinuki-service">作業を相談する</a><a class="b2" href="<?= e($BLOG) ?>">作った例を見る</a></div>
+      <a class="b" href="https://exbridge.jp/contact.php#ref=kkirinuki-service">作業を相談する</a></div>
   </div>
   <h2>よくある質問</h2>
   <div class="faq"><?php foreach ($faq as $x): ?><div class="card"><h3><?= e($x[0]) ?></h3><p><?= e($x[1]) ?></p></div><?php endforeach; ?></div>
@@ -131,8 +130,8 @@ footer{margin-top:28px;background:#12202f;color:#c9d6e2;font-size:13px}footer .w
 <footer><div class="wrap">運営：<a href="https://exbridge.jp/#ref=kkirinuki">株式会社エクスブリッジ</a>（名古屋市瑞穂区）　AI を使った業務システムの開発　｜　<a href="https://proto.exbridge.jp/#ref=kkirinuki">デモ一覧</a>　｜　文字起こしは faster-whisper（MIT License）を使っています</div></footer>
 <script>
 window.KK_API = 'api.php?p=';
-window.KK_SAMPLE_LABEL = {unichemy: 'ユニケミーさんの採用動画・6分38秒・掲載許可済み'};
+window.KK_SAMPLE_LABEL = {hazard_mcp: '当社の防災AIチャットの実演動画・1分49秒'};
 document.getElementById('copy').addEventListener('click', async (ev) => { try { await navigator.clipboard.writeText(ev.target.dataset.copy); ev.target.textContent = 'コピーしました'; } catch (e) { prompt('コピーしてください', ev.target.dataset.copy); } });
 </script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body></html>
