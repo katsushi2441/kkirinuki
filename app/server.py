@@ -1,0 +1,289 @@
+"""Kurage 切り抜き（kkirinuki）の API と画面。
+
+  GET  /                          画面（社内のサーバーで使うとき）
+  POST /api/jobs                  動画を受け付ける（file＝動画ファイル／sample＝見本／url＝動画の URL※許可したときだけ）
+  GET  /api/jobs/{id}             進み具合・選んだ場所・テロップ
+  POST /api/jobs/{id}/edit        選んだ場所・見出し・テロップを直して作り直す
+  GET  /api/jobs/{id}/file/{name} digest.mp4 / short.mp4 / *.jpg
+  GET  /api/health
+
+KKIRINUKI_API_TOKEN を設定したときは、API に X-KKIRINUKI-TOKEN が要る（公開デモでは PHP が付ける）。
+動画は1本ずつ順番に処理する（GPU と CPU を取り合わないように）。
+"""
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from collections import defaultdict, deque
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from kkirinuki import engine  # noqa: E402
+
+
+def load_env():
+    f = ROOT / ".env"
+    if f.exists():
+        for line in f.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+load_env()
+JOBS = Path(os.environ.get("KKIRINUKI_JOBS", ROOT / "outputs" / "jobs")); JOBS.mkdir(parents=True, exist_ok=True)
+SAMPLES = ROOT / "samples"
+TOKEN = os.environ.get("KKIRINUKI_API_TOKEN", "")
+ENGINES = [e for e in os.environ.get("KKIRINUKI_ENGINES", "ollama").split(",") if e]   # 使える AI
+PASS_ENGINES = {e for e in os.environ.get("KKIRINUKI_PASS_ENGINES", "").split(",") if e}   # 合言葉が要る AI
+PASSCODE = os.environ.get("KKIRINUKI_PASSCODE", "")
+PASS_DAILY = int(os.environ.get("KKIRINUKI_PASS_DAILY", "20"))
+HOURLY_PER_IP = int(os.environ.get("KKIRINUKI_HOURLY_PER_IP", "0"))   # 0＝制限なし
+MAX_SEC = int(os.environ.get("KKIRINUKI_MAX_SECONDS", "1800"))
+MAX_MB = int(os.environ.get("KKIRINUKI_MAX_MB", "2000"))
+ALLOW_URL = os.environ.get("KKIRINUKI_ALLOW_URL", "1") == "1"
+MAX_QUEUE = int(os.environ.get("KKIRINUKI_MAX_QUEUE", "20"))
+YTDLP = os.environ.get("KKIRINUKI_YTDLP") or str(Path(sys.executable).with_name("yt-dlp"))
+
+app = FastAPI(title="Kurage 切り抜き")
+q: "queue.Queue[tuple[str, str]]" = queue.Queue()
+lock = threading.Lock()
+recent = defaultdict(deque)
+FILES = {"digest.mp4", "short.mp4", "digest.jpg", "short.jpg"}
+
+
+def auth(tok):
+    if TOKEN and not hmac.compare_digest(tok or "", TOKEN):
+        raise HTTPException(403, "forbidden")
+
+
+def jpath(jid):
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", jid or ""):
+        raise HTTPException(404, "not found")
+    p = JOBS / jid
+    if not (p / "job.json").exists():
+        raise HTTPException(404, "not found")
+    return p
+
+
+def read(p):
+    return json.loads((p / "job.json").read_text(encoding="utf-8"))
+
+
+def write(p, d):
+    tmp = p / "job.json.tmp"; tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8"); tmp.replace(p / "job.json")
+
+
+def step(p, msg):
+    with lock:
+        d = read(p); d.setdefault("log", []).append([round(time.time() - d["created"], 1), msg]); write(p, d)
+
+
+def pass_used_today():
+    day = time.strftime("%Y%m%d"); n = 0
+    for f in JOBS.glob(f"{day}-*/job.json"):
+        try:
+            n += json.loads(f.read_text(encoding="utf-8")).get("engine") in PASS_ENGINES
+        except Exception:
+            pass
+    return n
+
+
+def duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def worker():
+    while True:
+        jid, kind = q.get()
+        p = JOBS / jid
+        try:
+            with lock:
+                d = read(p); d["status"] = "running"; write(p, d)
+            if kind == "full":
+                d = read(p)
+                if d.get("url") and not (p / "src.mp4").exists():
+                    step(p, "動画を取り込んでいます")
+                    r = subprocess.run([YTDLP, "-q", "--no-playlist", "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
+                                        "--merge-output-format", "mp4", "-o", str(p / "src.mp4"), d["url"]], capture_output=True, text=True, timeout=900)
+                    if not (p / "src.mp4").exists():
+                        raise RuntimeError("動画を取り込めませんでした: " + (r.stderr or "")[-200:])
+                sec = duration(p / "src.mp4")
+                if sec <= 0 or sec > MAX_SEC:
+                    raise RuntimeError(f"動画の長さは {MAX_SEC // 60} 分までです（{int(sec)} 秒）")
+                step(p, f"文字起こしをしています（{int(sec // 60)}分{int(sec % 60)}秒の動画）")
+                info = engine.transcribe(p)
+                step(p, f"文字起こしが終わりました（{info['lines']}行・{info['device']}）。AI が面白い部分を選んでいます")
+                engine.pick(p)
+            step(p, "切り抜いて、テロップを入れています")
+            done = engine.render(p)
+            with lock:
+                d = read(p); d["status"] = "done"; d["result"] = done; d["finished"] = time.time(); write(p, d)
+            step(p, "できあがりました")
+        except Exception as e:
+            (p / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            with lock:
+                d = read(p); d["status"] = "failed"; d["error"] = str(e)[:400]; write(p, d)
+        finally:
+            q.task_done()
+
+
+threading.Thread(target=worker, daemon=True).start()
+for f in JOBS.glob("*/job.json"):   # 再起動の前に途中だったものは失敗にする
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("status") in ("queued", "running"):
+            d["status"] = "failed"; d["error"] = "サーバーの再起動で止まりました。もう一度お試しください"; f.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "queue": q.qsize(), "engines": ENGINES, "pass_engines": sorted(PASS_ENGINES), "allow_url": ALLOW_URL,
+            "max_seconds": MAX_SEC, "samples": sorted(x.stem for x in SAMPLES.glob("*.mp4"))}
+
+
+@app.post("/api/jobs")
+async def create(request: Request, file: UploadFile | None = File(None), sample: str = Form(""), url: str = Form(""),
+                 engine_name: str = Form("ollama", alias="engine"), passcode: str = Form(""), title: str = Form(""),
+                 glossary: str = Form(""), credit: str = Form(""), face: str = Form("auto"), want: str = Form("both"),
+                 x_kkirinuki_token: str = Header(""), x_client_ip: str = Header("")):
+    auth(x_kkirinuki_token)
+    if engine_name not in ENGINES:
+        raise HTTPException(400, "この AI は選べません")
+    if engine_name in PASS_ENGINES:
+        if not PASSCODE or not hmac.compare_digest(passcode, PASSCODE):
+            raise HTTPException(403, "この AI は合言葉が必要です")
+        if pass_used_today() >= PASS_DAILY:
+            raise HTTPException(429, "今日の回数を使い切りました")
+    ip = x_client_ip or (request.client.host if request.client else "")
+    if HOURLY_PER_IP:
+        dq = recent[ip]
+        while dq and dq[0] < time.time() - 3600:
+            dq.popleft()
+        if len(dq) >= HOURLY_PER_IP:
+            raise HTTPException(429, "1時間あたりの回数を超えました。しばらくしてからお試しください")
+    if q.qsize() >= MAX_QUEUE:
+        raise HTTPException(503, "順番待ちがいっぱいです。少し待ってからお試しください")
+    if face not in ("auto", "left", "right"):
+        face = "auto"
+    jid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    p = JOBS / jid; p.mkdir(parents=True)
+    src = p / "src.mp4"; u = ""
+    meta = {}
+    if sample:
+        sp = SAMPLES / f"{re.sub(r'[^a-z0-9_-]', '', sample)}.mp4"
+        if not sp.exists():
+            shutil.rmtree(p); raise HTTPException(400, "見本が見つかりません")
+        shutil.copy(sp, src)
+        mj = sp.with_suffix(".json")
+        meta = json.loads(mj.read_text(encoding="utf-8")) if mj.exists() else {}
+    elif file is not None and file.filename:
+        n = 0
+        with open(src, "wb") as f:
+            while chunk := await file.read(1 << 20):
+                n += len(chunk)
+                if n > MAX_MB << 20:
+                    f.close(); shutil.rmtree(p); raise HTTPException(413, f"動画は {MAX_MB}MB までです")
+                f.write(chunk)
+    elif url:
+        if not ALLOW_URL:
+            shutil.rmtree(p); raise HTTPException(400, "このサーバーでは URL からの取り込みを止めています")
+        if not re.match(r"https?://", url):
+            shutil.rmtree(p); raise HTTPException(400, "URL が正しくありません")
+        u = url
+    else:
+        shutil.rmtree(p); raise HTTPException(400, "動画を選んでください")
+    o = {"engine": engine_name, "title": (title or meta.get("title", ""))[:200], "glossary": (glossary or meta.get("glossary", ""))[:600],
+         "summary": meta.get("summary", "")[:800], "credit": (credit or meta.get("credit", ""))[:80], "face": meta.get("face", face),
+         "digest": want in ("both", "digest"), "short": want in ("both", "short")}
+    (p / "options.json").write_text(json.dumps(o, ensure_ascii=False), encoding="utf-8")
+    write(p, {"id": jid, "status": "queued", "created": time.time(), "engine": engine_name, "url": u, "sample": sample, "ip": ip, "log": []})
+    if HOURLY_PER_IP:
+        recent[ip].append(time.time())
+    q.put((jid, "full"))
+    return {"id": jid, "queue": q.qsize()}
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str, x_kkirinuki_token: str = Header("")):
+    auth(x_kkirinuki_token)
+    p = jpath(jid); d = read(p)
+    out = {k: d.get(k) for k in ("id", "status", "log", "result", "error", "engine")}
+    if (p / "pick.json").exists() and (p / "transcript.json").exists():
+        t = json.loads((p / "transcript.json").read_text(encoding="utf-8"))
+        out["pick"] = json.loads((p / "pick.json").read_text(encoding="utf-8"))
+        out["transcript"] = t
+    if d.get("status") == "queued":
+        out["ahead"] = q.qsize()
+    return out
+
+
+@app.post("/api/jobs/{jid}/edit")
+async def edit(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
+    """画面で直した選び方（digest / short / fix）を受け取り、作り直す（文字起こしと AI はやり直さない）。"""
+    auth(x_kkirinuki_token)
+    p = jpath(jid); d = read(p)
+    if d.get("status") in ("queued", "running"):
+        raise HTTPException(409, "作業中です")
+    body = await request.json()
+    t = json.loads((p / "transcript.json").read_text(encoding="utf-8")); n = len(t)
+    def ok_clip(c):
+        return isinstance(c, dict) and 0 <= int(c.get("from", -1)) <= int(c.get("to", -1)) < n and t[int(c["to"])]["end"] - t[int(c["from"])]["start"] <= 60
+    dg = [c for c in body.get("digest", []) if ok_clip(c)][:10]
+    sh = body.get("short") or {}
+    sc = [c for c in sh.get("clips", []) if ok_clip(c)][:5]
+    fix = {str(k): {"text": str(v.get("text", ""))[:80], "em": [str(x)[:20] for x in (v.get("em") or [])][:3]}
+           for k, v in (body.get("fix") or {}).items() if str(k).isdigit() and isinstance(v, dict)}
+    pk = json.loads((p / "pick.json").read_text(encoding="utf-8"))
+    pk.update({"digest": [{"from": int(c["from"]), "to": int(c["to"]), "title": str(c.get("title", ""))[:20]} for c in dg],
+               "short": {"title": str(sh.get("title", ""))[:30], "clips": [{"from": int(c["from"]), "to": int(c["to"])} for c in sc]}})
+    pk["fix"].update(fix)
+    (p / "pick.json").write_text(json.dumps(pk, ensure_ascii=False, indent=1), encoding="utf-8")
+    with lock:
+        d["status"] = "queued"; d.pop("error", None); write(p, d)
+    q.put((jid, "render"))
+    return {"id": jid, "queue": q.qsize()}
+
+
+@app.get("/api/jobs/{jid}/file/{name}")
+def file(jid: str, name: str, x_kkirinuki_token: str = Header("")):
+    auth(x_kkirinuki_token)
+    if name not in FILES:
+        raise HTTPException(404, "not found")
+    f = jpath(jid) / name
+    if not f.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(f, media_type="video/mp4" if name.endswith(".mp4") else "image/jpeg")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/app.js")
+def appjs():
+    return FileResponse(ROOT / "web" / "app.js", media_type="text/javascript")
+
+
+@app.get("/kk.css")
+def css():
+    return FileResponse(ROOT / "web" / "kk.css", media_type="text/css")

@@ -1,0 +1,6 @@
+.venv/
+.env
+outputs/
+samples/
+__pycache__/
+public/kkirinuki_config.php
