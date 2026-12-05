@@ -46,6 +46,19 @@ GPU で文字起こしするときは、CUDA 12 の cuBLAS と cuDNN 9 が要り
 
 AI エージェント（Claude Code など）に設置を任せるときは、[INSTALL_FOR_AI.md](INSTALL_FOR_AI.md) を渡してください。
 
+## AI に読ませる窓口（MCP）
+
+Claude Code・Claude Desktop・Codex などの AI から、受け付けた動画の一覧、AI が選んだ場所と見出し（その部分の文字起こし）、ショートのタイトル、文字起こしを**読むだけ**で使えます。SNS の投稿文や概要欄の文を AI に考えさせるときに便利です。動画を受け付ける・作り直す・消す口はありません。送り手の IP は返しません。
+
+1. サーバーの `.env` に `KKIRINUKI_MCP_TOKEN=`（`python3 -c "import secrets;print(secrets.token_hex(32))"` で作った32字以上の文字列）を書き、起動し直します。空なら窓口は閉じています（404）。
+2. 手元の PC に `kkirinuki_mcp.py`（標準ライブラリだけ）を置き、AI に登録します。
+
+```bash
+claude mcp add kkirinuki -e KKIRINUKI_URL=http://<サーバー>:18391 -e KKIRINUKI_TOKEN=（合言葉） -- python3 /path/to/kkirinuki_mcp.py
+```
+
+道具は `kk_jobs`（一覧）・`kk_job`（選んだ場所と見出し）・`kk_transcript`（文字起こし）の3つです。呼び出しはサーバーの `outputs/jobs/mcp_log.jsonl` に残ります。社外から使うときは https の前段（nginx など）を置いてください。
+
 ## 見本の動画
 
 `samples/<名前>.mp4` と `samples/<名前>.json`（`title`・`glossary`（固有名詞）・`summary`・`credit`・`face`）を置くと、画面で「見本の動画」として選べます。
@@ -54,6 +67,7 @@ AI エージェント（Claude Code など）に設置を任せるときは、[I
 
 - `kkirinuki/engine.py` … 文字起こし・AI の選定・切り出し・テロップ
 - `app/server.py` … API と画面（FastAPI）。動画は1本ずつ順番に処理
+- `kkirinuki_mcp.py` … AI の窓口（MCP）。手元の PC に置くブリッジ
 - `web/` … 画面（`index.html`・`app.js`・`kk.css`）
 - `public/` … 当社の公開デモ用（PHP の中継）。社内で使うときは不要
 

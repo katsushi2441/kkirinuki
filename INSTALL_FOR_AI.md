@@ -9,6 +9,7 @@
    - 社内に Ollama があれば `KKIRINUKI_ENGINES=ollama`、`KKIRINUKI_OLLAMA_URL` と `KKIRINUKI_OLLAMA_MODEL`（gemma4 など・`ollama list` で確かめる）。
    - OpenAI 互換の API なら `openai` と `KKIRINUKI_OPENAI_*`。Codex や Claude Code が使えるなら `codex` / `claude`。
    - 社外に公開するなら `KKIRINUKI_API_TOKEN` に長い合言葉を入れる。社内 LAN だけなら空でよい。
+   - AI から記録を読む窓口（MCP）を使うなら `KKIRINUKI_MCP_TOKEN` に32字以上の合言葉を入れる（README「AI に読ませる窓口」）。
 4. GPU がある場合：`nvidia-smi` で確かめ、`.venv/bin/pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`。
    `LD_LIBRARY_PATH` に `.venv/lib/python3*/site-packages/nvidia/cublas/lib` と `.../cudnn/lib` を通す（systemd なら Environment= に書く）。
 5. 起動：`.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 18391`。常駐させるなら `deploy/kkirinuki.service` のパスを直して `systemctl --user enable --now`。

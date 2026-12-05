@@ -10,6 +10,7 @@
 KKIRINUKI_API_TOKEN を設定したときは、API に X-KKIRINUKI-TOKEN が要る（公開デモでは PHP が付ける）。
 動画は1本ずつ順番に処理する（GPU と CPU を取り合わないように）。
 """
+import asyncio
 import hmac
 import json
 import os
@@ -287,3 +288,61 @@ def appjs():
 @app.get("/kk.css")
 def css():
     return FileResponse(ROOT / "web" / "kk.css", media_type="text/css")
+
+
+# ---- AI の窓口（MCP・読むだけ・2026-12-05） ----
+# 手元の kkirinuki_mcp.py（stdio の MCP サーバー）から POST /mcp {cmd,args,agent}・ヘッダ X-KKIRINUKI-MCP-TOKEN で呼ぶ。
+# KKIRINUKI_MCP_TOKEN（32字以上）が無ければ閉じている（404）。読めるのは動画ごとの進み具合・AI が選んだ場所と見出し・
+# ショートのタイトル・文字起こしだけ。動画を受け付ける・作り直す・消す口は無い。送り手の IP は返さない。
+# 呼び出しは outputs/jobs/mcp_log.jsonl に残す。
+MCP_TOKEN = os.environ.get("KKIRINUKI_MCP_TOKEN", "")
+
+
+def _mcp_job(p):
+    d = read(p)
+    out = {"id": d.get("id"), "status": d.get("status"), "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("created", 0))),
+           "engine": d.get("engine"), "source": d.get("sample") or ("URL" if d.get("url") else "アップロード"), "result_seconds": d.get("result"), "error": d.get("error")}
+    if (p / "pick.json").exists() and (p / "transcript.json").exists():
+        t = json.loads((p / "transcript.json").read_text(encoding="utf-8"))
+        pk = json.loads((p / "pick.json").read_text(encoding="utf-8"))
+        span = lambda a, b: {"start": t[a]["start"], "end": t[b]["end"], "text": " ".join(x["text"] for x in t[a:b + 1])} if 0 <= a <= b < len(t) else None
+        out["digest"] = [dict(title=c.get("title"), **(span(c["from"], c["to"]) or {})) for c in pk.get("digest", [])]
+        sh = pk.get("short") or {}
+        out["short"] = {"title": sh.get("title"), "clips": [span(c["from"], c["to"]) for c in sh.get("clips", [])]}
+    return out
+
+
+@app.post("/mcp")
+async def mcp(request: Request, x_kkirinuki_mcp_token: str = Header("")):
+    if len(MCP_TOKEN) < 32:
+        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+    if not x_kkirinuki_mcp_token or not hmac.compare_digest(x_kkirinuki_mcp_token, MCP_TOKEN):
+        await asyncio.sleep(0.3)
+        return JSONResponse({"ok": False, "error": "トークンが違います"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or body.get("cmd") not in ("jobs", "job", "transcript"):
+        return JSONResponse({"ok": False, "error": "使えるのは jobs・job・transcript です"}, status_code=400)
+    cmd, args = body["cmd"], body.get("args") if isinstance(body.get("args"), dict) else {}
+    with (JOBS / "mcp_log.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "agent": str(body.get("agent", ""))[:60], "cmd": cmd, "id": str(args.get("id", ""))[:30]}, ensure_ascii=False) + "\n")
+    if cmd == "jobs":
+        limit = max(1, min(int(args.get("limit") or 20), 100))
+        rows = []
+        for f in sorted(JOBS.glob("*/job.json"), reverse=True)[:limit]:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            rows.append({"id": d.get("id"), "status": d.get("status"), "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("created", 0))),
+                         "source": d.get("sample") or ("URL" if d.get("url") else "アップロード"), "result_seconds": d.get("result")})
+        return {"ok": True, "result": rows}
+    try:
+        p = jpath(str(args.get("id", "")))
+    except HTTPException:
+        return JSONResponse({"ok": False, "error": "その id の動画はありません（kk_jobs の id）"}, status_code=404)
+    if cmd == "job":
+        return {"ok": True, "result": _mcp_job(p)}
+    if not (p / "transcript.json").exists():
+        return JSONResponse({"ok": False, "error": "まだ文字起こしができていません"}, status_code=404)
+    t = json.loads((p / "transcript.json").read_text(encoding="utf-8"))
+    return {"ok": True, "result": [{"start": x["start"], "end": x["end"], "text": x["text"]} for x in t]}
