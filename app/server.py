@@ -70,6 +70,13 @@ def auth(tok):
         raise HTTPException(403, "forbidden")
 
 
+def reason(e):
+    """画面に出す失敗の理由。コマンドやサーバーの中の場所は出さない（くわしくは error.txt）。"""
+    if isinstance(e, (RuntimeError, ValueError)) and str(e) and "/" not in str(e):
+        return str(e)[:400]
+    return "動画を処理できませんでした。くわしい理由は、サーバーの outputs/jobs/<番号>/error.txt にあります"
+
+
 def jpath(jid):
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", jid or ""):
         raise HTTPException(404, "not found")
@@ -140,7 +147,7 @@ def worker():
         except Exception as e:
             (p / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
             with lock:
-                d = read(p); d["status"] = "failed"; d["error"] = str(e)[:400]; write(p, d)
+                d = read(p); d["status"] = "failed"; d["error"] = reason(e); write(p, d)
         finally:
             q.task_done()
 
@@ -246,11 +253,23 @@ async def edit(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
         raise HTTPException(409, "作業中です")
     body = await request.json()
     t = json.loads((p / "transcript.json").read_text(encoding="utf-8")); n = len(t)
-    def ok_clip(c):
-        return isinstance(c, dict) and 0 <= int(c.get("from", -1)) <= int(c.get("to", -1)) < n and t[int(c["to"])]["end"] - t[int(c["from"])]["start"] <= 60
-    dg = [c for c in body.get("digest", []) if ok_clip(c)][:10]
+    def check(cs, name, most):   # 使えない場所は、黙って外さずに、どこを直せばよいかを返す
+        if len(cs) > most:
+            raise HTTPException(400, f"{name}の場所は{most}か所までです")
+        for k, c in enumerate(cs, 1):
+            if not isinstance(c, dict) or not (0 <= int(c.get("from", -1)) < n and 0 <= int(c.get("to", -1)) < n):
+                raise HTTPException(400, f"{name}の{k}番目の場所を選び直してください")
+            if int(c["from"]) > int(c["to"]):
+                raise HTTPException(400, f"{name}の{k}番目は、「から」が「まで」より後ろになっています")
+            sec = t[int(c["to"])]["end"] - t[int(c["from"])]["start"]
+            if sec > 60:
+                raise HTTPException(400, f"{name}の{k}番目が{sec:.0f}秒あります。1か所は60秒までです")
+        return cs
+    dg = check(body.get("digest", []), "ダイジェスト", 10)
     sh = body.get("short") or {}
-    sc = [c for c in sh.get("clips", []) if ok_clip(c)][:5]
+    sc = check(sh.get("clips", []), "ショート", 5)
+    if not dg and not sc:
+        raise HTTPException(400, "使う場所が1つもありません")
     fix = {str(k): {"text": str(v.get("text", ""))[:80], "em": [str(x)[:20] for x in (v.get("em") or [])][:3]}
            for k, v in (body.get("fix") or {}).items() if str(k).isdigit() and isinstance(v, dict)}
     pk = json.loads((p / "pick.json").read_text(encoding="utf-8"))

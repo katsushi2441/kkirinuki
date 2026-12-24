@@ -37,6 +37,10 @@ def log(job: Path, msg: str):
 HALLUCINATION = re.compile(r"(ご視聴ありがとうございました|ご清聴ありがとうございました|チャンネル登録(よろしくお願いします|お願いします)?|最後までご視聴いただきありがとうございました|おやすみなさい)+")
 def transcribe(job: Path):
     from faster_whisper import WhisperModel
+    probe = subprocess.run([re.sub(r"ffmpeg$", "ffprobe", FFMPEG), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(job / "src.mp4")],
+                           capture_output=True, text=True)
+    if probe.returncode == 0 and not probe.stdout.strip():
+        raise RuntimeError("この動画には音声が入っていません。人が話している動画を選んでください")
     wav = job / "audio.wav"
     subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", str(job / "src.mp4"), "-ac", "1", "-ar", "16000", str(wav)], check=True)
     name = os.environ.get("KKIRINUKI_WHISPER", "large-v3-turbo")
@@ -60,6 +64,8 @@ def transcribe(job: Path):
     out = [x for x in out if not HALLUCINATION.fullmatch(re.sub(r"[\s。、！!．.]", "", x["text"]))]
     (job / "transcript.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     wav.unlink(missing_ok=True)
+    if not out:
+        raise RuntimeError("話している声を見つけられませんでした。人が話している動画を選んでください")
     return {"lines": len(out), "duration": round(info.duration), "device": dev}
 
 
@@ -188,7 +194,11 @@ def _pick_once(job: Path):
             keep.append(c)
     r["digest"] = keep
     sh = r.get("short") or {}
-    sh["clips"] = [x for x in (fit(c, t, 8, 20) for c in sh.get("clips", [])) if x]
+    keep = []   # ショートも、重なる場所は同じ部分が2回流れるので、あとのほうを捨てる（27分の動画で実測）
+    for c in (x for x in (fit(c, t, 8, 20) for c in sh.get("clips", [])) if x):
+        if all(c["to"] < k["from"] or c["from"] > k["to"] for k in keep):
+            keep.append(c)
+    sh["clips"] = keep
     r["short"] = sh
     r["fix"] = {str(k): (v if isinstance(v, dict) else {"text": v, "em": []}) for k, v in (r.get("fix") or {}).items()}
     # 行番号を取り違えて、別の行の文を書いてくる AI がある（gemma4 で実測）。元の行と似ていない直しは使わない
