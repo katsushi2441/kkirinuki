@@ -50,9 +50,28 @@
   </div>`;
 
   const showErr = (m) => { const e = $('#kk-err'); e.hidden = !m; e.textContent = m || ''; };
-  const call = async (p, opt) => { const r = await fetch(api(p), opt); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || ('エラー ' + r.status)); return d; };
+  const call = async (p, opt) => {
+    if (BASE === '/api' && opt && opt.method === 'POST') opt = { ...opt, headers: { ...opt.headers, 'X-KKIRINUKI-UI': '1' } };
+    const r = await fetch(api(p), opt); const d = await r.json().catch(() => ({}));
+    if (BASE === '/api' && r.status === 403 && d.detail === 'forbidden') askToken();   // 合言葉の期限が切れた・サーバーの合言葉が変わった
+    if (!r.ok) throw new Error(d.detail || ('エラー ' + r.status)); return d;
+  };
+  function askToken() {   // KKIRINUKI_API_TOKEN を設定したサーバーだけ：先に合言葉を聞く（動画の再生と保存にも効くよう Cookie で持つ）
+    if ($('#kk-login')) return;
+    $('.kk-grid').style.display = 'none';
+    root.insertAdjacentHTML('beforeend', `<section class="kk-card" id="kk-login" style="max-width:480px"><h2>合言葉を入れてください</h2>
+      <form method="post"><div class="kk-sub"><input type="password" id="kk-token" aria-label="合言葉" autocomplete="current-password" required></div><button class="kk-go">開く</button></form><div class="kk-err" role="alert" hidden></div></section>`);
+    const box = $('#kk-login'), e = $('.kk-err', box);
+    $('form', box).addEventListener('submit', async (ev) => {
+      ev.preventDefault(); e.hidden = true;
+      const fd = new FormData(); fd.append('token', $('#kk-token').value);
+      try { await call('/login', { method: 'POST', body: fd }); location.reload(); } catch (x) { e.textContent = x.message; e.hidden = false; }
+    });
+    $('#kk-token').focus();
+  }
 
   fetch(api('/health')).then((r) => r.json()).then((h) => {
+    if (h.need_token) { askToken(); return; }
     H = h; if (h.upload_mb) window.KK_MAX_MB = h.upload_mb;
     const src = [];
     (h.samples || []).forEach((s, i) => src.push(`<label><input type="radio" name="kk-srcsel" value="sample:${esc(s)}" ${i === 0 ? 'checked' : ''}>見本の動画（${esc((window.KK_SAMPLE_LABEL || {})[s] || s)}）</label>`));
@@ -103,7 +122,7 @@
   async function poll(id) {
     for (;;) {
       await new Promise((s) => setTimeout(s, 3000));
-      let d; try { d = await call(`/jobs/${id}`); } catch (e) { continue; }
+      let d; try { d = await call(`/jobs/${id}`); } catch (e) { if ($('#kk-login')) return; continue; }
       $('#kk-log').innerHTML = (d.log || []).map(([s, m]) => `<li><b>${Math.round(s)}秒</b>${esc(m)}</li>`).join('') + (d.status === 'queued' ? `<li>順番待ちです（前に ${d.ahead || 0} 本）</li>` : '');
       if (d.status === 'done') { showResult(id, d); return; }
       if (d.status === 'failed') { showErr(d.error || '作れませんでした'); return; }

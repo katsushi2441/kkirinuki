@@ -59,6 +59,18 @@ claude mcp add kkirinuki -e KKIRINUKI_URL=http://<サーバー>:18391 -e KKIRINU
 
 道具は `kk_jobs`（一覧）・`kk_job`（選んだ場所と見出し）・`kk_transcript`（文字起こし）の3つです。呼び出しはサーバーの `outputs/jobs/mcp_log.jsonl` に残ります。社外から使うときは https の前段（nginx など）を置いてください。
 
+## 合言葉で守る
+
+`.env` の `KKIRINUKI_API_TOKEN` に合言葉（20字以上の、ほかで使っていないもの）を書いて起動し直すと、画面を開いたときに合言葉を聞き、入れた人だけが動画の受け付け・確認・直し・ダウンロードをできます。空のままなら、これまでどおり何も聞きません。
+
+- ブラウザには合言葉そのものではなく、30日で切れるしるし（Cookie）を持たせます。合言葉を変えて起動し直すと、全員が入れ直しになります。
+- 合言葉は全員で1つです。人ごとのログインや、人ごとに見える動画を分ける機能はありません。
+- 間違いが同じ所から15分に10回続くと、しばらく受け付けません。
+- 別のプログラムから API を呼ぶときは、これまでどおりヘッダ `X-KKIRINUKI-TOKEN` に合言葉を入れます（間違いは15分に30回まで）。
+- AI の窓口（MCP）の合言葉は `KKIRINUKI_MCP_TOKEN` で、これとは別です。
+- 社外から使うときは、必ず https の前段（nginx など）を置いてください。http のままでは、合言葉も動画もそのまま流れます。
+- 前段が nginx なら、`proxy_set_header X-Forwarded-For $remote_addr;` を必ず書いてください。書かないと、間違いの回数を使う人ごとに正しく数えられません。
+
 ## 見本の動画
 
 `samples/<名前>.mp4` と `samples/<名前>.json`（`title`・`glossary`（固有名詞）・`summary`・`credit`・`face`）を置くと、画面で「見本の動画」として選べます。
@@ -70,5 +82,10 @@ claude mcp add kkirinuki -e KKIRINUKI_URL=http://<サーバー>:18391 -e KKIRINU
 - `kkirinuki_mcp.py` … AI の窓口（MCP）。手元の PC に置くブリッジ
 - `web/` … 画面（`index.html`・`app.js`・`kk.css`）
 - `public/` … 当社の公開デモ用（PHP の中継）。社内で使うときは不要
+
+## 変更の記録
+
+- 1.1.0（2026-12-25）… 合言葉（`KKIRINUKI_API_TOKEN`）を設定したときに、付属の画面で合言葉を聞くようにした。設定していないときの動きは変わりません
+- 1.0.3（2026-12-25）… 失敗の理由を日本語で出す・直しの画面で使えない場所を知らせる・ショートの重なりを捨てる
 
 株式会社エクスブリッジ — https://exbridge.jp/

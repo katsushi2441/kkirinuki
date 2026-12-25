@@ -8,10 +8,13 @@
   GET  /api/health
 
 KKIRINUKI_API_TOKEN を設定したときは、API に X-KKIRINUKI-TOKEN が要る（公開デモでは PHP が付ける）。
+付属の画面は、合言葉を POST /api/login に1回送り、Cookie（合言葉そのものではない・30日）で通る。
 動画は1本ずつ順番に処理する（GPU と CPU を取り合わないように）。
 """
 import asyncio
+import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import queue
@@ -46,7 +49,7 @@ def load_env():
 load_env()
 JOBS = Path(os.environ.get("KKIRINUKI_JOBS", ROOT / "outputs" / "jobs")); JOBS.mkdir(parents=True, exist_ok=True)
 SAMPLES = ROOT / "samples"
-TOKEN = os.environ.get("KKIRINUKI_API_TOKEN", "")
+TOKEN = os.environ.get("KKIRINUKI_API_TOKEN", "").strip()
 ENGINES = [e for e in os.environ.get("KKIRINUKI_ENGINES", "ollama").split(",") if e]   # 使える AI
 PASS_ENGINES = {e for e in os.environ.get("KKIRINUKI_PASS_ENGINES", "").split(",") if e}   # 合言葉が要る AI
 PASSCODE = os.environ.get("KKIRINUKI_PASSCODE", "")
@@ -65,9 +68,60 @@ recent = defaultdict(deque)
 FILES = {"digest.mp4", "short.mp4", "digest.jpg", "short.jpg"}
 
 
-def auth(tok):
-    if TOKEN and not hmac.compare_digest(tok or "", TOKEN):
-        raise HTTPException(403, "forbidden")
+# ---- 合言葉（KKIRINUKI_API_TOKEN）。空なら、ここは何もしない ----
+COOKIE, COOKIE_DAYS = "kkirinuki_auth", 30
+LOGIN_TRIES, HEADER_TRIES, TRY_SEC = 10, 30, 900   # 同じ所からの間違いは15分でこの回数まで（画面とヘッダは別に数える）
+# Cookie の署名の鍵。合言葉から作るので、合言葉を変えて起動し直すと、前の Cookie は使えなくなる
+COOKIE_KEY = hashlib.scrypt(TOKEN.encode(), salt=b"kkirinuki-ui", n=2 ** 14, r=8, p=1) if TOKEN else b""
+wrong = {}
+wrong_lock = threading.Lock()
+
+
+def client(request):
+    """間違いを数える単位。送り手が自由に書けるヘッダ（X-Client-IP など）は使わない。IPv6 は /64 でまとめる。"""
+    h = request.client.host if request.client else ""
+    try:
+        a = ipaddress.ip_address(h)
+        return h if a.version == 4 else str(ipaddress.ip_network(f"{h.split('%')[0]}/64", strict=False))
+    except ValueError:
+        return h
+
+
+def check_token(request, kind, given, limit):
+    """合言葉を比べる。数えるのと比べるのを同じ lock の中でするので、同時に送っても上限を超えて試せない。"""
+    now, key = time.time(), (kind, client(request))
+    with wrong_lock:
+        if len(wrong) > 5000:
+            for k in [k for k, v in wrong.items() if v[-1] < now - TRY_SEC]:
+                del wrong[k]
+        dq = [x for x in wrong.get(key, []) if x > now - TRY_SEC]
+        if len(dq) >= limit:
+            raise HTTPException(429, "合言葉の間違いが続いたため、止めています。15分ほど待ってからお試しください")
+        if hmac.compare_digest(given, TOKEN.encode()):
+            return True
+        wrong[key] = dq + [now]
+        return False
+
+
+def cookie_sign(until):
+    return hmac.new(COOKIE_KEY, f"kkirinuki-ui:{until}".encode(), "sha256").hexdigest()
+
+
+def cookie_ok(request):
+    m = re.fullmatch(r"([0-9]{10})\.([0-9a-f]{64})", request.cookies.get(COOKIE, ""))
+    return bool(m) and int(m[1]) > time.time() and hmac.compare_digest(m[2], cookie_sign(m[1]))
+
+
+def auth(tok, request):
+    """ヘッダの合言葉か、画面で合言葉を入れたときの Cookie で通す。"""
+    if not TOKEN:
+        return
+    if tok:
+        if check_token(request, "header", tok.encode("latin-1", "replace"), HEADER_TRIES):
+            return
+    elif cookie_ok(request) and (request.method == "GET" or request.headers.get("x-kkirinuki-ui") == "1"):
+        return   # 送信は、付属の画面が付けるヘッダも要る（よそのページや、同じサーバーの別のシステムの画面から送らせない）
+    raise HTTPException(403, "forbidden")
 
 
 def reason(e):
@@ -162,9 +216,27 @@ for f in JOBS.glob("*/job.json"):   # 再起動の前に途中だったものは
         pass
 
 
+async def login(request: Request, token: str = Form("")):
+    if request.headers.get("x-kkirinuki-ui") != "1":
+        raise HTTPException(403, "forbidden")
+    if not check_token(request, "login", token.strip().encode(), LOGIN_TRIES):
+        await asyncio.sleep(0.5)
+        raise HTTPException(403, "合言葉が違います")
+    until = str(int(time.time()) + COOKIE_DAYS * 86400)
+    https = request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://")   # 前段（nginx など）で https にしているときも
+    res = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    res.set_cookie(COOKIE, f"{until}.{cookie_sign(until)}", max_age=COOKIE_DAYS * 86400, httponly=True, samesite="strict", secure=https)
+    return res
+
+
+if TOKEN:   # 合言葉を設定したときだけ口を開ける
+    app.post("/api/login", include_in_schema=False)(login)
+
+
 @app.get("/api/health")
-def health():
-    return {"ok": True, "queue": q.qsize(), "engines": ENGINES, "pass_engines": sorted(PASS_ENGINES), "allow_url": ALLOW_URL,
+def health(request: Request):
+    return {**({"need_token": True} if TOKEN and not request.headers.get("x-kkirinuki-token") and not cookie_ok(request) else {}),
+            "ok": True, "queue": q.qsize(), "engines": ENGINES, "pass_engines": sorted(PASS_ENGINES), "allow_url": ALLOW_URL,
             "max_seconds": MAX_SEC, "samples": sorted(x.stem for x in SAMPLES.glob("*.mp4"))}
 
 
@@ -173,7 +245,7 @@ async def create(request: Request, file: UploadFile | None = File(None), sample:
                  engine_name: str = Form("ollama", alias="engine"), passcode: str = Form(""), title: str = Form(""),
                  glossary: str = Form(""), credit: str = Form(""), face: str = Form("auto"), want: str = Form("both"),
                  x_kkirinuki_token: str = Header(""), x_client_ip: str = Header("")):
-    auth(x_kkirinuki_token)
+    auth(x_kkirinuki_token, request)
     if engine_name not in ENGINES:
         raise HTTPException(400, "この AI は選べません")
     if engine_name in PASS_ENGINES:
@@ -231,8 +303,8 @@ async def create(request: Request, file: UploadFile | None = File(None), sample:
 
 
 @app.get("/api/jobs/{jid}")
-def job(jid: str, x_kkirinuki_token: str = Header("")):
-    auth(x_kkirinuki_token)
+def job(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
+    auth(x_kkirinuki_token, request)
     p = jpath(jid); d = read(p)
     out = {k: d.get(k) for k in ("id", "status", "log", "result", "error", "engine")}
     if (p / "pick.json").exists() and (p / "transcript.json").exists():
@@ -247,7 +319,7 @@ def job(jid: str, x_kkirinuki_token: str = Header("")):
 @app.post("/api/jobs/{jid}/edit")
 async def edit(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
     """画面で直した選び方（digest / short / fix）を受け取り、作り直す（文字起こしと AI はやり直さない）。"""
-    auth(x_kkirinuki_token)
+    auth(x_kkirinuki_token, request)
     p = jpath(jid); d = read(p)
     if d.get("status") in ("queued", "running"):
         raise HTTPException(409, "作業中です")
@@ -284,8 +356,8 @@ async def edit(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
 
 
 @app.get("/api/jobs/{jid}/file/{name}")
-def file(jid: str, name: str, x_kkirinuki_token: str = Header("")):
-    auth(x_kkirinuki_token)
+def file(jid: str, name: str, request: Request, x_kkirinuki_token: str = Header("")):
+    auth(x_kkirinuki_token, request)
     if name not in FILES:
         raise HTTPException(404, "not found")
     f = jpath(jid) / name
