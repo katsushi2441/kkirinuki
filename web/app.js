@@ -102,12 +102,25 @@
     const t = d.transcript, p = d.pick; cur = d;
     const used = new Set();
     (p.digest || []).concat((p.short || {}).clips || []).forEach((c) => { for (let i = c.from; i <= c.to; i++) used.add(i); });
-    const caps = [...used].sort((a, b) => a - b).map((i) => { const f = (p.fix || {})[i] || {}; return `<div class="kk-cap" data-i="${i}"><span>${fmt(t[i].start)}</span><input class="kk-cx" value="${esc(f.text || t[i].text)}" maxlength="80"><input class="kk-ce" value="${esc((f.em || []).join('、'))}" placeholder="黄色にする言葉（、で区切る）"></div>`; }).join('');
+    const caps = [...used].sort((a, b) => a - b).map((i) => { const f = (p.fix || {})[i] || {}; return `<div class="kk-cap" data-i="${i}"><span>${fmt(t[i].start)}</span><input class="kk-cx" value="${esc(f.text || t[i].text)}" maxlength="80"><input class="kk-ce" value="${esc((f.em || []).join('、'))}" placeholder="黄色にする言葉（、で区切る）"><small class="kk-miss" role="status" hidden></small></div>`; }).join('');
     $('#kk-edit').innerHTML = `
       <h3>ダイジェストの場所と見出し</h3><div id="kk-dg">${(p.digest || []).map((c, k) => clipRow(t, c, true, k, 'd')).join('')}</div>
       <h3>ショートのタイトル（改行は \\n）と場所</h3><input id="kk-stitle" value="${esc(((p.short || {}).title || '').replace(/\n/g, '\\n'))}" maxlength="30">
       <div id="kk-sc">${((p.short || {}).clips || []).map((c, k) => clipRow(t, c, false, k, 's')).join('')}</div>
-      <details><summary>テロップの文と黄色にする言葉（${used.size}行）</summary><div class="kk-caps">${caps}</div></details>`;
+      <details><summary>テロップの文と黄色にする言葉（${used.size}行<span id="kk-missn"></span>）</summary><div class="kk-caps">${caps}</div></details>`;
+    // 黄色にする言葉は、テロップの文の中の字と同じでないと色が付かない。違う字のときは、その場で知らせる
+    const flat = (s) => s.replace(/\s+/g, ' ');
+    const words = (c) => c.querySelector('.kk-ce').value.split(/[、,]/).map((x) => x.trim()).filter(Boolean);
+    const check = () => {
+      let n = 0;
+      document.querySelectorAll('.kk-cap').forEach((c) => {
+        const miss = words(c).filter((w) => !flat(c.querySelector('.kk-cx').value).includes(flat(w)));
+        const s = c.querySelector('.kk-miss'); s.hidden = !miss.length; n += miss.length;
+        s.textContent = miss.length ? `${miss.map((w) => `「${w}」`).join('')}はテロップの文に無いので、黄色になりません` : '';
+      });
+      $('#kk-missn').textContent = n ? `・黄色にならない言葉 ${n}つ` : '';
+    };
+    $('.kk-caps').addEventListener('input', check); check();
     $('#kk-edit').querySelectorAll('.kk-del').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); b.parentElement.remove(); }));
   }
   function showResult(id, d) {

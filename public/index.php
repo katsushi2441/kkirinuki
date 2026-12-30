@@ -46,7 +46,7 @@ function e(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8')
 <?php foreach ($ld as $x): ?><script type="application/ld+json"><?= json_encode($x, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?></script>
 <?php endforeach; ?>
 <script>(function(){var s=document.createElement("script");s.src="https://kurage.exbridge.jp/simpletrack.php?url="+encodeURIComponent(location.href)+"&ref="+encodeURIComponent(document.referrer);s.async=true;document.head.appendChild(s)})();</script>
-<link rel="stylesheet" href="kk.css?v=2">
+<link rel="stylesheet" href="kk.css?v=3">
 <style>
 :root{color-scheme:light;--ink:#12202f;--sub:#4a5a6a;--line:#dfe6ee;--teal:#0a9a8f;--teal2:#077a71;--bg:#f5f8fb}
 *{box-sizing:border-box}
@@ -133,5 +133,5 @@ window.KK_API = 'api.php?p=';
 window.KK_SAMPLE_LABEL = {hazard_mcp: '当社の防災AIチャットの実演動画・1分49秒'};
 document.getElementById('copy').addEventListener('click', async (ev) => { try { await navigator.clipboard.writeText(ev.target.dataset.copy); ev.target.textContent = 'コピーしました'; } catch (e) { prompt('コピーしてください', ev.target.dataset.copy); } });
 </script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body></html>

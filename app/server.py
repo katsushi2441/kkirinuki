@@ -342,6 +342,8 @@ async def edit(jid: str, request: Request, x_kkirinuki_token: str = Header("")):
     sc = check(sh.get("clips", []), "ショート", 5)
     if not dg and not sc:
         raise HTTPException(400, "使う場所が1つもありません")
+    if len([x for x in str(sh.get("title", "")).split("\n") if x.strip()]) > 2:
+        raise HTTPException(400, "ショートのタイトルは2行までです（改行は1つ）")
     fix = {str(k): {"text": str(v.get("text", ""))[:80], "em": [str(x)[:20] for x in (v.get("em") or [])][:3]}
            for k, v in (body.get("fix") or {}).items() if str(k).isdigit() and isinstance(v, dict)}
     pk = json.loads((p / "pick.json").read_text(encoding="utf-8"))

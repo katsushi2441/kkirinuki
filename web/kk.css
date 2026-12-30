@@ -25,3 +25,4 @@
 .kk-caps{display:grid;gap:6px;margin-top:8px}.kk-cap{display:grid;grid-template-columns:44px minmax(0,1fr) minmax(0,160px);gap:6px;align-items:center;font-size:13px}
 .kk-cap input{padding:6px;border:1px solid var(--line);border-radius:6px;font-size:13px;min-width:0}
 @media(max-width:480px){.kk-cap{grid-template-columns:40px minmax(0,1fr)}.kk-cap .kk-ce{grid-column:2}}
+.kk-cap .kk-miss{grid-column:2/-1;color:#b45309}

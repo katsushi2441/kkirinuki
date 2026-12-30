@@ -248,6 +248,27 @@ def wrap(text, font, maxw, draw):
     return lines
 
 
+TITLE_MIN = 60   # ショートのタイトルを小さくする下限（これより小さいと、スマートフォンで読めない）
+
+
+def title_lines(title):
+    """ショートのタイトルを2行までにする。改行が2つ以上あれば、3行目から先を2行目につなぐ（AI が3行で答えることがある）。"""
+    parts = [x.strip() for x in str(title or "").replace("\\n", "\n").split("\n") if x.strip()]
+    return parts[:1] + (["".join(parts[1:])] if parts[1:] else [])
+
+
+def title_size(parts, size, maxw):
+    """長いタイトルが3行以上に折り返さないよう、2行に収まる文字の大きさを返す。"""
+    from PIL import Image, ImageDraw, ImageFont
+    dr = ImageDraw.Draw(Image.new("L", (8, 8)))
+    while size > TITLE_MIN:
+        f = ImageFont.truetype(FONT_FILE, size)
+        if sum(len(wrap(p, f, maxw, dr)) for p in parts) <= 2:
+            break
+        size -= 4
+    return size
+
+
 def caption_png(path, W, H, kind, text, cfg, em=()):
     from PIL import Image, ImageDraw, ImageFont
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
@@ -399,11 +420,12 @@ def render(job: Path):
         segs = [(max(0, t[c["from"]]["start"] - pad), t[c["to"]]["end"] + pad, "") for c in sh["clips"]]
         joined = cut_join(job, segs, "short", lambda a, b: "crop={1}:{2}:{0}:0,scale=1080:1920,setsar=1".format(*face_x(job, a, b, o.get("face", "auto"))))
         ev, total = events(segs, t, fix, labels=False, limit=26)
-        ev.append(("Top", 0.0, total, (sh.get("title") or "").replace("\\n", "\n"), []))
+        top = title_lines(sh.get("title"))
+        ev.append(("Top", 0.0, total, "\n".join(top), []))
         if o.get("credit"):
             ev.append(("Credit", 0.0, total, o["credit"], []))
         cfg = {"Cap": {"size": 70, "y": 1740, "stroke": 6, "fill": (255, 255, 255, 255), "maxw": 980},
-               "Top": {"size": 104, "y": 150, "stroke": 10, "fill": (255, 225, 0, 255), "maxw": 1000},
+               "Top": {"size": title_size(top, 104, 1000), "y": 150, "stroke": 10, "fill": (255, 225, 0, 255), "maxw": 1000},
                "Credit": {"size": 36, "y": 1858, "stroke": 4, "fill": (240, 240, 240, 255), "maxw": 1040}}
         burn(job, joined, ev, 1080, 1920, cfg, "drawbox=x=0:y=1540:w=iw:h=290:color=black@1.0:t=fill", job / "short.mp4", "short")
         done["short"] = round(total, 1)
